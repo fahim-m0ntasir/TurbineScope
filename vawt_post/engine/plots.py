@@ -70,17 +70,24 @@ def generate_captions(R: Dict[str, Any]) -> Dict[str, str]:
     cy_str = f"{res['cy_mean']:.3f}" if res.get("cy_mean") is not None else "n/a"
     ait_raw = res.get("cp_extrapolated_aitken")
     ait_str = f"{float(ait_raw):.4f}" if isinstance(ait_raw, (int, float)) and math.isfinite(float(ait_raw)) else "n/a"
+    last_chg = float(res.get("cp_last_change") or 0.0)
+    is_st_cap = bool(res.get("is_stable", False))
+    tol_cap_tail = (
+        f"within a ±{p.stable_tol:g}% stability tolerance."
+        if is_st_cap
+        else f"(not yet converged to ±{p.stable_tol:g}% multi-criteria stability)."
+    )
     caps: Dict[str, str] = {
         "01_cp_history.png": (
             f"Figure 1: Evolution of instantaneous and revolution-averaged power coefficient Cp "
             f"across {res['total_revs']:.1f} revolutions of flow time. The mean Cp for the reported "
             f"revolutions ({sel_lab}) is {res['cp_mean']:.4f} with last-revolution relative change "
-            f"of {100.0 * res['cp_last_change']:+.2f}%."
+            f"of {100.0 * last_chg:+.2f}%."
         ),
         "02_cp_per_revolution.png": (
             f"Figure 2: Revolution-averaged power coefficient Cp per complete revolution. "
             f"Reported revolutions ({sel_lab}) are highlighted in orange, exhibiting a mean of "
-            f"{res['cp_mean']:.4f} within a ±{p.stable_tol:g}% stability tolerance."
+            f"{res['cp_mean']:.4f} {tol_cap_tail}"
         ),
         "03_cp_vs_azimuth.png": (
             f"Figure 3: Instantaneous rotor power coefficient Cp versus blade azimuth angle θ across "
@@ -865,7 +872,7 @@ def _plot_12_dashboard(R: Dict[str, Any], st: Dict[str, Any], dpi: int, target_f
         ("Mean Power", f"{res['power_mean_W']:.1f} W/m"),
         ("Thrust Ct (Fx)", f"{res['ct_mean']:.3f}" if res["ct_mean"] is not None else "n/a"),
         ("Cp Ripple (p-p/mean)", f"{res['ripple_pp']:.2f}"),
-        ("Last-Rev Change", f"{100.0 * res['cp_last_change']:+.2f}%"),
+        ("Last-Rev Change", f"{100.0 * float(res.get('cp_last_change') or 0.0):+.2f}%"),
         ("Trailing Stable Revs", stable_label),
         ("Max Geometric α", f"{res['alpha_max']:.1f}°"),
     ]
@@ -1092,9 +1099,11 @@ def _plot_18_cp_convergence(R: Dict[str, Any], st: Dict[str, Any], dpi: int, tar
     is_st = bool(res.get("is_stable", False))
     stability_flag = "PERIODIC STABLE" if is_st else "TRANSIENT/UNSTABLE"
     flag_color = st["badge_ok"] if is_st else st["badge_warn"]
+    dcp_sym_18 = "<" if (last_dcp * 100.0) < tol_pct else "≥"
+    sub_line_18 = res.get("stability_note") or f"Last ΔCp: {last_dcp * 100:.2f}% ({dcp_sym_18} {tol_pct:g}% threshold)"
     ax.text(
         0.03, 0.94,
-        f"Convergence Flag: {stability_flag}\nLast ΔCp: {last_dcp * 100:.2f}% (Threshold < {tol_pct:g}%)",
+        f"Convergence Flag: {stability_flag}\n{sub_line_18}",
         transform=ax.transAxes, ha="left", va="top", fontsize=9.0, fontweight="bold", color=flag_color,
         bbox=dict(boxstyle="round,pad=0.3", fc=st["annot_fc"], ec=flag_color, lw=1.2),
     )

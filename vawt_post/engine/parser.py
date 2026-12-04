@@ -1004,9 +1004,17 @@ def _apply_stitched_sidecar_fallback(
             if "n_blades" not in detected and sub_det.get("n_blades") is not None:
                 detected["n_blades"] = int(sub_det["n_blades"])
                 used_sub = True
-            if "rotation_dir" not in detected and sub_det.get("rotation_dir") in ("ccw", "cw"):
-                detected["rotation_dir"] = sub_det["rotation_dir"]
-                used_sub = True
+                if "rotation_dir" not in detected and sub_det.get("rotation_dir") in ("ccw", "cw"):
+                    detected["rotation_dir"] = sub_det["rotation_dir"]
+                    used_sub = True
+                if "theta0" not in detected and sub_det.get("theta0") is not None:
+                    try:
+                        th_sub = float(sub_det["theta0"])
+                        if math.isfinite(th_sub):
+                            detected["theta0"] = th_sub
+                            used_sub = True
+                    except (TypeError, ValueError):
+                        pass
             for sk in ("turb_model", "space", "time_formulation"):
                 if sk not in detected and sub_det.get(sk):
                     detected[sk] = str(sub_det[sk])
@@ -1080,8 +1088,8 @@ def detect_folder_simulation_parameters(
                 if cas_res.omega_rad_s is not None and abs(float(cas_res.omega_rad_s)) > 0 and "omega" not in detected:
                     om_raw = float(cas_res.omega_rad_s)
                     detected["omega"] = abs(om_raw)
-                    if om_raw < 0 and "rotation_dir" not in detected:
-                        detected["rotation_dir"] = "cw"
+                    if "rotation_dir" not in detected:
+                        detected["rotation_dir"] = "cw" if om_raw < 0 else "ccw"
                 if cas_res.cell_count and cas_res.cell_count > 0 and "cells" not in detected:
                     detected["cells"] = int(cas_res.cell_count)
                 if cas_res.node_count and cas_res.node_count > 0 and "nodes" not in detected:
@@ -1120,8 +1128,8 @@ def detect_folder_simulation_parameters(
                         om_raw = float(m_oc)
                         if abs(om_raw) > 0:
                             detected["omega"] = abs(om_raw)
-                            if om_raw < 0 and "rotation_dir" not in detected:
-                                detected["rotation_dir"] = "cw"
+                            if "rotation_dir" not in detected:
+                                detected["rotation_dir"] = "cw" if om_raw < 0 else "ccw"
                             found_cas = True
                             break
                     except ValueError:
@@ -1167,8 +1175,8 @@ def detect_folder_simulation_parameters(
                     om_raw = float(xml_data["omega"])
                     if abs(om_raw) > 0:
                         detected["omega"] = abs(om_raw)
-                        if om_raw < 0 and "rotation_dir" not in detected:
-                            detected["rotation_dir"] = "cw"
+                        if "rotation_dir" not in detected:
+                            detected["rotation_dir"] = "cw" if om_raw < 0 else "ccw"
                 _set_pos_float(detected, "U", xml_data.get("velocity"))
                 _set_pos_float(detected, "dt", xml_data.get("time_step"))
                 _set_pos_float(detected, "rho", xml_data.get("density"))
@@ -1209,8 +1217,8 @@ def detect_folder_simulation_parameters(
                         om_raw = float(raw_oc)
                         if abs(om_raw) > 0:
                             detected["omega"] = abs(om_raw)
-                            if om_raw < 0 and "rotation_dir" not in detected:
-                                detected["rotation_dir"] = "cw"
+                            if "rotation_dir" not in detected:
+                                detected["rotation_dir"] = "cw" if om_raw < 0 else "ccw"
                             found_set = True
                             break
                     except ValueError:
@@ -1265,8 +1273,8 @@ def detect_folder_simulation_parameters(
                     om_raw = float(m_om.group(1))
                     if abs(om_raw) > 0:
                         detected["omega"] = abs(om_raw)
-                        if om_raw < 0 and "rotation_dir" not in detected:
-                            detected["rotation_dir"] = "cw"
+                        if "rotation_dir" not in detected:
+                            detected["rotation_dir"] = "cw" if om_raw < 0 else "ccw"
                         found_trn = True
             if "U" not in detected:
                 m_vel = re.search(rf"Velocity Magnitude\s*\[m/s\]\s+({_NUM})", ttext)
@@ -1402,6 +1410,8 @@ def detect_folder_simulation_parameters(
 
             nb_det = int(detected.get("n_blades") or hints.get("n_blades") or 3)
             dt_det = detected.get("dt") or hints.get("dt")
+            preset_theta0 = "theta0" in detected
+            th0_init = float(detected["theta0"]) if preset_theta0 else float(hints.get("theta0") or 0.0)
             p_az = Params(
                 U=float(u_det) if u_det else 8.0,
                 tsr=float(tsr_det) if tsr_det else None,
@@ -1409,6 +1419,7 @@ def detect_folder_simulation_parameters(
                 R=float(r_det) if r_det else 0.5,
                 n_blades=max(1, min(8, nb_det)),
                 dt=float(dt_det) if dt_det else None,
+                theta0=th0_init,
                 rotation_dir=str(detected.get("rotation_dir") or hints.get("rotation_dir") or "ccw"),
             )
             fd_az = autodetect(folder, nb_det)
@@ -1442,14 +1453,15 @@ def detect_folder_simulation_parameters(
                 cas_info=cas_res_best,
             )
             detected["start_azimuth"] = az_res.to_dict()
-            if (
-                az_res.needs_correction
-                and az_res.recommended_theta0_deg is not None
-                and az_res.confidence in ("high", "medium")
-            ):
-                detected["theta0"] = round(float(az_res.recommended_theta0_deg), 1)
-            elif az_res.mid_spin_compensated_by_flow_time:
-                detected["theta0"] = 0.0
+            if not preset_theta0 or cas_res_best is not None:
+                if (
+                    az_res.needs_correction
+                    and az_res.recommended_theta0_deg is not None
+                    and az_res.confidence in ("high", "medium")
+                ):
+                    detected["theta0"] = round(float(az_res.recommended_theta0_deg), 1)
+                elif az_res.mid_spin_compensated_by_flow_time:
+                    detected["theta0"] = 0.0
     except Exception:
         pass
 

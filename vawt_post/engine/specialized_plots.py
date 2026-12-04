@@ -631,12 +631,14 @@ def create_animated_cp_wheel(
                 fontsize=9, fontweight="bold", color="#1F4E79", va="center"
             )
 
-            # Blade positions
-            blade_spacing_deg = 360.0 / n_blades
+            # Blade positions (honoring detected/manual blade offsets and azimuth_zero datum)
+            from vawt_post.engine.azimuth_detect import compute_az_base_without_theta0
+            az_datum = compute_az_base_without_theta0(p)
+            blade_offs = (R.get("res") or {}).get("offsets")
+            if not blade_offs or len(blade_offs) != n_blades:
+                blade_offs = [b * (360.0 / n_blades) for b in range(n_blades)]
             for b in range(n_blades):
-                # With wind from left (+x): CCW starts at top (+90 deg) moving +theta;
-                # CW starts at bottom (-90 deg) moving -theta so upwind theta=90 deg stays on the left.
-                b_th_deg = (th_cur + b * blade_spacing_deg) % 360.0
+                b_th_deg = (th_cur + float(blade_offs[b]) - az_datum) % 360.0
                 angle_rad = np.radians(-90.0 - b_th_deg if p.rotation_dir == "cw" else 90.0 + b_th_deg)
                 bx = R_geom * np.cos(angle_rad)
                 by = R_geom * np.sin(angle_rad)

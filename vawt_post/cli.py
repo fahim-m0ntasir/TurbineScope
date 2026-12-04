@@ -56,7 +56,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--mu", type=float, default=None, help="Viscosity (Pa·s)")
     parser.add_argument("--theta0", type=float, default=None, help="Blade 1 azimuth at t=0 (deg)")
     parser.add_argument("--offsets", choices=["auto", "even"], default=None, help="Blade phasing mode")
-    parser.add_argument("--sign", choices=["auto", "+1", "-1"], default=None, help="Moment sign mode")
+    parser.add_argument("--sign", choices=["fixed", "auto", "+1", "-1"], default=None, help="Moment sign mode")
+    parser.add_argument("--rotation-dir", dest="rotation_dir", choices=["ccw", "cw"], default=None, help="Rotor rotation direction")
+    parser.add_argument("--azimuth-zero", dest="azimuth_zero", choices=["into_wind", "top", "front", "rear", "bottom"], default=None, help="Azimuth 0-deg reference position")
+    parser.add_argument("--custom-revs", dest="custom_revs", type=str, default=None, help="Specific revolution(s) to analyze (e.g. '14-16')")
+    parser.add_argument("--span", type=float, default=None, help="Blade span H (m) for 3D power scaling")
+    parser.add_argument("--prior-source", dest="prior_source", type=str, default=None, help="Prior/backup folder or .zip archive for continuity stitching")
     parser.add_argument("--tol", type=float, default=None, help="Stability tolerance (%% Cp change)")
     parser.add_argument("--nstable", type=int, default=None, help="Number of trailing revolutions to report")
     parser.add_argument("--bin", type=float, default=None, help="Azimuth bin width (deg)")
@@ -127,6 +132,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             "theta0": args.theta0,
             "offsets": args.offsets,
             "moment_sign": args.sign,
+            "rotation_dir": args.rotation_dir,
+            "azimuth_zero": args.azimuth_zero,
+            "custom_revs": args.custom_revs,
+            "span": args.span,
             "stable_tol": args.tol,
             "n_stable": args.nstable,
             "bin_deg": args.bin,
@@ -147,24 +156,44 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.no_timeseries:
             p.write_timeseries = False
     if p is None:
-        eff_tsr = args.tsr if args.tsr is not None else (None if args.omega is not None else 3.5)
+        det_cli = {}
+        try:
+            import os as _os_cli
+            from vawt_post.engine.parser import detect_folder_simulation_parameters
+            _sample_f = args.total or (args.blade[0] if args.blade else None)
+            if _sample_f and _os_cli.path.isfile(_sample_f):
+                det_cli = detect_folder_simulation_parameters(_os_cli.path.dirname(_os_cli.path.abspath(_sample_f)))
+        except Exception:
+            det_cli = {}
+        u_cli = args.U if args.U is not None else (det_cli.get("U") if det_cli.get("U") is not None else 8.0)
+        r_cli = args.R if args.R is not None else (det_cli.get("R") if det_cli.get("R") is not None else 0.5)
+        c_cli = args.chord if args.chord is not None else (det_cli.get("chord") if det_cli.get("chord") is not None else 0.06)
+        nb_cli = args.blades if args.blades is not None else (int(det_cli["n_blades"]) if det_cli.get("n_blades") is not None else 3)
+        om_cli = args.omega if args.omega is not None else (det_cli.get("omega") if args.tsr is None else None)
+        eff_tsr = args.tsr if args.tsr is not None else (None if om_cli is not None else (det_cli.get("tsr") or 3.5))
+        rot_cli = args.rotation_dir or det_cli.get("rotation_dir") or "ccw"
+        th0_cli = args.theta0 if args.theta0 is not None else float(det_cli.get("theta0") or 0.0)
         p = Params(
-            U=args.U if args.U is not None else 8.0,
+            U=u_cli,
             tsr=eff_tsr,
-            omega=args.omega,
-            R=args.R if args.R is not None else 0.5,
-            chord=args.chord if args.chord is not None else 0.06,
-            n_blades=args.blades if args.blades is not None else 3,
+            omega=om_cli,
+            R=r_cli,
+            chord=c_cli,
+            n_blades=nb_cli,
             depth=args.depth if args.depth is not None else FLUENT_DEFAULTS["depth"],
-            rho=args.rho if args.rho is not None else FLUENT_DEFAULTS["rho"],
-            mu=args.mu if args.mu is not None else FLUENT_DEFAULTS["mu"],
-            theta0=args.theta0 if args.theta0 is not None else 0.0,
+            rho=args.rho if args.rho is not None else float(det_cli.get("rho") or FLUENT_DEFAULTS["rho"]),
+            mu=args.mu if args.mu is not None else float(det_cli.get("mu") or FLUENT_DEFAULTS["mu"]),
+            theta0=th0_cli,
             offsets=args.offsets if args.offsets is not None else "auto",
-            moment_sign=args.sign if args.sign is not None else "auto",
+            moment_sign=args.sign if args.sign is not None else "fixed",
+            rotation_dir=rot_cli,
+            azimuth_zero=args.azimuth_zero if args.azimuth_zero is not None else "into_wind",
+            custom_revs=args.custom_revs,
+            span=args.span,
             stable_tol=args.tol if args.tol is not None else 5.0,
             n_stable=args.nstable if args.nstable is not None else 2,
             bin_deg=args.bin if args.bin is not None else 1.0,
-            dt=args.dt,
+            dt=args.dt if args.dt is not None else det_cli.get("dt"),
             write_timeseries=not args.no_timeseries,
             preset_name=args.preset
         )
@@ -174,7 +203,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         blades=list(args.blade),
         shaft=args.shaft,
         fx=args.fx,
-        fy=args.fy
+        fy=args.fy,
+        prior_source=args.prior_source,
     )
 
     def _cli_log(msg: str):

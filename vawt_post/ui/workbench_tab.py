@@ -794,26 +794,57 @@ class WorkbenchStudioFrame(ctk.CTkFrame):
             return
 
         from vawt_post.engine.config import Params
+        from vawt_post.engine.parser import detect_folder_simulation_parameters
+        det_wb = {}
+        try:
+            det_wb = detect_folder_simulation_parameters(watch_folder)
+        except Exception:
+            det_wb = {}
+
+        lm_prev = getattr(getattr(self.app, "live_monitor_frame", None), "live_params", None)
+        def _app_flt(attr_name: str) -> Optional[float]:
+            v_obj = getattr(self.app, attr_name, None)
+            if v_obj is None:
+                return None
+            try:
+                raw_s = v_obj.get().strip().replace(",", ".")
+                val_f = float(raw_s) if raw_s else None
+                return val_f if (val_f is not None and val_f > 0) else None
+            except Exception:
+                return None
+
         om_val: Optional[float] = None
-        rot_dir = "ccw"
+        rot_dir = det_wb.get("rotation_dir") or "ccw"
         if s.omega is not None:
             om_f = float(s.omega)
             if abs(om_f) > 0:
                 om_val = abs(om_f)
                 rot_dir = "cw" if om_f < 0 else "ccw"
+        elif det_wb.get("omega"):
+            om_val = abs(float(det_wb["omega"]))
+
+        u_wb = (float(s.velocity) if s.velocity is not None else None) or det_wb.get("U") or _app_flt("v_U") or (lm_prev.U if lm_prev and lm_prev.U else 8.0)
+        r_wb = (float(s.rotor_radius) if s.rotor_radius is not None and s.rotor_radius > 0 else None) or det_wb.get("R") or _app_flt("v_R") or (lm_prev.R if lm_prev and lm_prev.R else 0.5)
+        c_wb = (float(s.chord) if s.chord is not None and s.chord > 0 else None) or det_wb.get("chord") or _app_flt("v_chord") or (lm_prev.chord if lm_prev else None)
+        nb_wb = min(8, max(1, len(s.blade_zones))) if s.blade_zones else int(det_wb.get("n_blades") or (lm_prev.n_blades if lm_prev and lm_prev.n_blades else 3))
+        tol_wb = (lm_prev.stable_tol if lm_prev and lm_prev.stable_tol else None) or _app_flt("v_tol") or 5.0
+        nstable_wb = int(lm_prev.n_stable) if (lm_prev and lm_prev.n_stable is not None) else 2
+        th0_wb = float(det_wb["theta0"]) if det_wb.get("theta0") is not None else float(getattr(lm_prev, "theta0", 0.0) or 0.0)
+
         p = Params(
-            U=float(s.velocity) if s.velocity is not None else 8.0,
+            U=float(u_wb),
             omega=om_val,
-            tsr=None if om_val is not None else 3.5,
-            R=float(s.rotor_radius) if s.rotor_radius is not None and s.rotor_radius > 0 else 0.5,
-            chord=float(s.chord) if s.chord is not None and s.chord > 0 else 0.06,
-            n_blades=min(8, max(1, len(s.blade_zones))) if s.blade_zones else 3,
-            rho=float(s.density) if s.density is not None else 1.225,
-            mu=float(s.viscosity) if s.viscosity is not None else 1.7894e-5,
-            dt=float(s.time_step) if s.time_step is not None else None,
-            rotation_dir=rot_dir,
-            stable_tol=5.0,
-            n_stable=2,
+            tsr=None if om_val is not None else (det_wb.get("tsr") or _app_flt("v_tsr") or 3.5),
+            R=float(r_wb),
+            chord=float(c_wb) if c_wb is not None else None,
+            n_blades=nb_wb,
+            rho=float(s.density) if s.density is not None else float(det_wb.get("rho") or 1.225),
+            mu=float(s.viscosity) if s.viscosity is not None else float(det_wb.get("mu") or 1.7894e-5),
+            dt=float(s.time_step) if s.time_step is not None else det_wb.get("dt"),
+            rotation_dir=str(rot_dir),
+            theta0=th0_wb,
+            stable_tol=float(tol_wb),
+            n_stable=nstable_wb,
         )
         if hasattr(self.app, "live_monitor_frame") and hasattr(self.app.live_monitor_frame, "monitor_fluent_run"):
             self.app.live_monitor_frame.monitor_fluent_run(watch_folder, p=p)

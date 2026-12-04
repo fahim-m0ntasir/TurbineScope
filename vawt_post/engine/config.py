@@ -324,6 +324,12 @@ class Params:
             errors.append("Fluid dynamic viscosity μ must be a finite number greater than 0.")
         if not _finite_pos(self.stable_tol):
             errors.append("Stability tolerance must be a finite number greater than 0%.")
+        if not _finite_pos(self.stable_tol_abs):
+            errors.append("Absolute stability tolerance must be a finite number greater than 0.")
+        if self.drift_tol is not None and not _finite_pos(self.drift_tol):
+            errors.append("3-revolution drift tolerance must be a finite number greater than 0% if specified.")
+        if not _finite_pos(self.periodicity_tol):
+            errors.append("Waveform periodicity tolerance must be a finite number greater than 0.")
         if self.n_stable < 0:
             errors.append("Revolutions to report must be 0 (auto-detect all stable revolutions) or positive integer.")
         if self.custom_revs and self.custom_revs.strip():

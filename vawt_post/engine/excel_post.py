@@ -210,6 +210,7 @@ def extract_aeropost_data(excel_path: str) -> Dict[str, Any]:
             "stable": df_rev[col_r_st].astype(str) if col_r_st else "yes",
             "reported": df_rev[col_r_rep].astype(str) if col_r_rep else "",
         })
+        data["has_explicit_stable_col"] = bool(col_r_st)
     finally:
         wb.close()
 
@@ -685,6 +686,7 @@ def update_summary_sheet_aeropost(wb: openpyxl.Workbook, summary: Dict[str, Any]
         if v:
             existing_metrics[str(v).strip().lower()] = r
 
+    dcp_cmp = "<" if summary["last_dcp_pct"] < summary.get("stable_tol_pct", 5.0) else "≥"
     updates = [
         ("Mean moment coefficient Cm of reported revolutions", summary["cm_mean"], "-", "0.0000", "Cm = M / (½ρU²A·R)"),
         ("Mean thrust coefficient Ct (Fx) of reported revolutions", summary["ct_mean"] if summary["ct_mean"] is not None else "n/a", "-", "0.0000", "Fx / (½ρU²A)"),
@@ -693,9 +695,19 @@ def update_summary_sheet_aeropost(wb: openpyxl.Workbook, summary: Dict[str, Any]
         ("Peak-to-peak ripple ΔCp (max - min) of reported revolutions", summary.get("delta_cp", summary["cp_max"] - summary["cp_min"]), "-", "0.0000", "Max(Cp) - Min(Cp) across reported revolutions"),
         ("Peak-to-peak ripple ΔCm (max - min) of reported revolutions", summary.get("delta_cm", summary.get("cm_max", 0.0) - summary.get("cm_min", 0.0)), "-", "0.0000", "Max(Cm) - Min(Cm) across reported revolutions"),
         ("Peak blade loading (T_blade,max)", summary.get("t_blade_max", 0.0), "N·m", "0.0000", f"Maximum single-blade torque at θ = {summary.get('theta_max', 0.0):.1f}°"),
-        ("Convergence stability flag", summary["status"], "-", None, f"Last 2 revs relative ΔCp = {summary['last_dcp_pct']:.2f}% (Threshold < {summary.get('stable_tol_pct', 5.0):g}%)"),
+        ("Convergence stability flag", summary["status"], "-", None, f"Last 2 revs relative ΔCp = {summary['last_dcp_pct']:.2f}% ({dcp_cmp} {summary.get('stable_tol_pct', 5.0):g}% threshold)"),
         ("Cp ripple (peak-to-peak / mean) of reported revolutions", summary["ripple_pp"], "-", "0.00", "(Cp_max - Cp_min) / Cp_mean across reported revolutions"),
     ]
+
+    # Rows computed directly from high-rate CFD time series / multi-criteria convergence by write_excel
+    # must NOT be overwritten with phase-binned approximations if already populated in Summary.
+    preserve_if_populated = {
+        "instantaneous cp (max / min) of reported revolutions",
+        "peak-to-peak ripple δcp (max - min) of reported revolutions",
+        "peak-to-peak ripple δcm (max - min) of reported revolutions",
+        "convergence stability flag",
+        "cp ripple (peak-to-peak / mean) of reported revolutions",
+    }
 
     for lbl, val, unit, num_fmt, note in updates:
         lbl_key = lbl.lower()
@@ -711,6 +723,8 @@ def update_summary_sheet_aeropost(wb: openpyxl.Workbook, summary: Dict[str, Any]
                     break
         if matched_row:
             cur_val = ws.cell(row=matched_row, column=2).value
+            if lbl_key in preserve_if_populated and cur_val not in (None, "", "n/a"):
+                continue
             if not (isinstance(cur_val, str) and cur_val.startswith("=")):
                 c_val = ws.cell(row=matched_row, column=2, value=val)
                 if num_fmt and isinstance(val, (int, float)):
@@ -734,10 +748,10 @@ def update_summary_sheet_aeropost(wb: openpyxl.Workbook, summary: Dict[str, Any]
     pct_wind = quartile_info.get("pct_wind", 0.0) / 100.0
 
     q_rows = [
-        ("Power share: Upwind sector [45°–135°]", pct_up, "%", "0.0%", "Rotor front quadrant power extraction"),
-        ("Power share: Leeward sector [135°–225°]", pct_lee, "%", "0.0%", "Leeward dynamic wake transition quadrant"),
-        ("Power share: Downwind sector [225°–315°]", pct_down, "%", "0.0%", "Downwind passage power extraction"),
-        ("Power share: Windward sector [315°–45°]", pct_wind, "%", "0.0%", "Upstream advancing quadrant power extraction"),
+        ("Power share: Upwind sector [45°–135°]", pct_up, "", "0.0%", "Rotor front quadrant power extraction"),
+        ("Power share: Leeward sector [135°–225°]", pct_lee, "", "0.0%", "Leeward dynamic wake transition quadrant"),
+        ("Power share: Downwind sector [225°–315°]", pct_down, "", "0.0%", "Downwind passage power extraction"),
+        ("Power share: Windward sector [315°–45°]", pct_wind, "", "0.0%", "Upstream advancing quadrant power extraction"),
     ]
     for qlbl, qval, qunit, qfmt, qnote in q_rows:
         qlbl_key = qlbl.lower()
@@ -988,12 +1002,16 @@ def compute_aerodynamic_summary(data: Dict[str, Any]) -> Dict[str, Any]:
             t_blade_max = float(t_vals[idx_max])
             theta_max = float(th_vals[idx_max])
 
-    # 4. Convergence Stability Flag: Compare Mean Cp of last two revs against stable_tol_pct (default 5.0%)
+    # 4. Convergence Stability Flag: honor multi-criteria 'Stable?' column when present, else fallback to |ΔCp| < tol
     tol_pct = float(data.get("stable_tol_pct", 5.0) or 5.0)
     rev_cp = df_rev["mean_cp"].values
     n_revs = len(rev_cp)
     last_dcp = float(abs(rev_cp[-1] - rev_cp[-2]) / abs(rev_cp[-2])) if n_revs >= 2 and abs(rev_cp[-2]) > 1e-6 else 0.0
-    is_stable = (last_dcp < (tol_pct / 100.0)) if n_revs >= 2 else False
+    if data.get("has_explicit_stable_col") and "stable" in df_rev.columns and n_revs >= 2:
+        st_flags = [str(x).strip().lower() in ("yes", "true", "stable", "1") for x in df_rev["stable"].values]
+        is_stable = bool(st_flags[-1] and st_flags[-2])
+    else:
+        is_stable = (last_dcp < (tol_pct / 100.0)) if n_revs >= 2 else False
     status_str = "PERIODIC STABLE" if is_stable else "TRANSIENT/UNSTABLE"
 
     summary = {

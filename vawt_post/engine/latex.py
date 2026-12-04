@@ -19,6 +19,14 @@ def export_latex_snippet(
 ) -> str:
     """Generate a ready-to-compile LaTeX snippet for thesis Chapter 4 / results section."""
     p, res, sel = R["p"], R["res"], R["sel"]
+    last_chg = float(res.get("cp_last_change") or 0.0)
+    stab_note_tex = (
+        str(res["stability_note"]).replace("%", r"\%").replace("±", r"$\pm$").replace("≤", r"$\le$").replace("≥", r"$\ge$").replace("Δ", r"$\Delta$")
+        if res.get("stability_note")
+        else f"Criteria: $\\Delta C_p < {p.stable_tol:g}\\%$"
+    )
+    mesh_space = str((R.get("mesh_info") or {}).get("setup", {}).get("space") or "")
+    dim_str = "3D" if "3d" in mesh_space.lower() else "2D"
 
     lines = [
         r"% ============================================================================",
@@ -66,9 +74,9 @@ def export_latex_snippet(
         f"    Mean moment coefficient ($C_m$) & {res['cm_mean']:.4f} & -- & $C_m = C_p / \\lambda$ \\\\",
         f"    Mean rotor power & {res['power_mean_W']:.2f} & W & $\\omega \\cdot \\bar{{M}}_{{\\text{{rotor}}}}$ \\\\",
         f"    Mean rotor torque & {res['torque_mean']:.4f} & N$\\cdot$m & Integrated time-average \\\\",
-        f"    Convergence status & \\textbf{{{ 'CONVERGED / STABLE' if res['is_stable'] else 'NOT YET STABLE' }}} & -- & Criteria: $\\Delta C_p < {p.stable_tol:g}\\%$ \\\\",
+        f"    Convergence status & \\textbf{{{ 'CONVERGED / STABLE' if res['is_stable'] else 'NOT YET STABLE' }}} & -- & {stab_note_tex} \\\\",
         f"    Trailing stable revolutions & {res['stable_n']} & revs & Final consecutive stable set \\\\",
-        f"    Last revolution change & {res['cp_last_change'] * 100.0:+.2f}\\% & -- & $\\Delta C_p / C_{{p,\\text{{prev}}}}$ \\\\",
+        f"    Last revolution change & {last_chg * 100.0:+.2f}\\% & -- & $\\Delta C_p / C_{{p,\\text{{prev}}}}$ \\\\",
         f"    Instantaneous $C_p$ extrema & [{res['cp_min']:.3f}, {res['cp_max']:.3f}] & -- & Min / Max over reported revs \\\\",
         f"    Peak-to-peak torque ripple & {res['ripple_pp']:.2f} & -- & $(C_{{p,\\max}} - C_{{p,\\min}}) / \\bar{{C}}_p$ \\\\",
         f"    Dominant ripple harmonic & {res['dominant_harmonic']:.2f}$\\times$ & rotor freq. & Expected blade pass: {p.n_blades}$\\times$ \\\\",
@@ -122,14 +130,14 @@ def export_latex_snippet(
     lines += [
 
         r"% --- 3. Academic Discussion Paragraph Pre-Filled with Numbers ---",
-        f"The 2D computational fluid dynamics simulation was resolved for a total of {res['total_revs']:.2f} rotor revolutions "
+        f"The {dim_str} computational fluid dynamics simulation was resolved for a total of {res['total_revs']:.2f} rotor revolutions "
         f"({res['n_full']} complete cycles, {res['n_steps']:,} time steps). "
-        f"Aerodynamic convergence evaluation demonstrates that the last {len(sel)} revolutions (revolutions "
+        f"Aerodynamic convergence evaluation demonstrates that the reported {len(sel)} revolution(s) (revolutions "
         f"{', '.join(str(r['k']) for r in sel)}) yielded a mean rotor power coefficient of $C_p = {res['cp_mean']:.4f}$ "
         f"and moment coefficient of $C_m = {res['cm_mean']:.4f}$. "
-        f"The consecutive revolution-to-revolution variation settled to {res['cp_last_change'] * 100.0:+.2f}\\%, "
+        f"The consecutive revolution-to-revolution variation settled to {last_chg * 100.0:+.2f}\\%, "
         f"classifying the rotor aerodynamic state as \\textbf{{{ 'stable and converged' if res['is_stable'] else 'unconverged / transient' }}} "
-        f"under the configured tolerance threshold of $\\pm {p.stable_tol:g}\\%$.",
+        f"({stab_note_tex}).",
         r"",
         r"% --- 4. Publication Figures Blocks ---",
         r"\begin{figure}[htbp]",

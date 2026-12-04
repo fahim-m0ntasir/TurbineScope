@@ -1248,6 +1248,7 @@ class VAWTPostApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore
             self._apply_params_dict(default_p.__dict__)
 
     def _apply_params_dict(self, d: Dict[str, Any]):
+        self._auto_param_sources: Dict[str, tuple[str, str]] = {}
         mapping = {
             "U": self.v_U, "tsr": self.v_tsr, "omega": self.v_omega,
             "R": self.v_R, "chord": self.v_chord, "n_blades": self.v_nb,
@@ -1687,17 +1688,30 @@ class VAWTPostApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore
                 self.v_fy_blades[i].set(fy_b or "")
         self.v_ignore_diag_errors = False
         self.applied_repairs.clear()
+        if folder_changed and hasattr(self, "v_custom_revs") and self.v_custom_revs.get().strip():
+            self.v_custom_revs.set("")
+            self._log("Cleared custom revolution filter after switching folders.", "info")
 
         # 4. Populate detected physical parameters non-destructively (never overwrite with blank)
+        if not hasattr(self, "_auto_param_sources"):
+            self._auto_param_sources = {}
+        elif folder_changed:
+            self._auto_param_sources.clear()
+        src_badge = f"Auto-detected ({', '.join(p_detected['source_files'][:2])})" if p_detected.get("source_files") else "Auto-detected from folder"
+
         param_summary = []
         if "U" in p_detected and p_detected["U"] is not None:
             val_u = p_detected["U"]
             self.v_U.set(f"{val_u:.4g}" if isinstance(val_u, float) else str(val_u))
+            self._auto_param_sources["U"] = (self.v_U.get().strip(), src_badge)
             param_summary.append(f"U={self.v_U.get()} m/s")
+        elif folder_changed and self.v_U.get().strip():
+            self._log(f"Notice: U was not found in '{os.path.basename(abs_folder)}'; retained previous U={self.v_U.get()} m/s — please verify.", "warn")
 
         if "omega" in p_detected and p_detected["omega"] is not None:
             val_w = p_detected["omega"]
             self.v_omega.set(f"{val_w:.4g}" if isinstance(val_w, float) else str(val_w))
+            self._auto_param_sources["omega"] = (self.v_omega.get().strip(), src_badge)
             param_summary.append(f"ω={self.v_omega.get()} rad/s")
         elif "tsr" in p_detected and p_detected["tsr"] is not None:
             self.v_omega.set("")
@@ -1705,19 +1719,25 @@ class VAWTPostApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore
         if "tsr" in p_detected and p_detected["tsr"] is not None:
             val_tsr = p_detected["tsr"]
             self.v_tsr.set(f"{val_tsr:.4g}" if isinstance(val_tsr, float) else str(val_tsr))
+            self._auto_param_sources["tsr"] = (self.v_tsr.get().strip(), src_badge)
             param_summary.append(f"λ={self.v_tsr.get()}")
 
         if "R" in p_detected and p_detected["R"] is not None:
             val_r = p_detected["R"]
             self.v_R.set(f"{val_r:.4g}" if isinstance(val_r, float) else str(val_r))
+            self._auto_param_sources["R"] = (self.v_R.get().strip(), src_badge)
             param_summary.append(f"R={self.v_R.get()} m")
+        elif folder_changed and self.v_R.get().strip():
+            self._log(f"Notice: Rotor radius R was not found in '{os.path.basename(abs_folder)}'; retained previous R={self.v_R.get()} m — please verify.", "warn")
 
         if "chord" in p_detected and p_detected["chord"] is not None:
             val_c = p_detected["chord"]
             self.v_chord.set(f"{val_c:.4g}" if isinstance(val_c, float) else str(val_c))
+            self._auto_param_sources["chord"] = (self.v_chord.get().strip(), src_badge)
             param_summary.append(f"c={self.v_chord.get()} m")
 
         if "n_blades" in p_detected and p_detected["n_blades"] is not None:
+            self._auto_param_sources["n_blades"] = (self.v_nb.get().strip(), src_badge)
             param_summary.append(f"N={nb}")
 
         if "rho" in p_detected and p_detected["rho"] is not None:
@@ -1761,6 +1781,8 @@ class VAWTPostApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore
             val_th0 = float(p_detected["theta0"])
             self.v_theta0.set(f"{val_th0:.1f}" if abs(val_th0 % 1.0) > 1e-6 else f"{val_th0:.1f}")
             param_summary.append(f"θ0={self.v_theta0.get()}°")
+        elif folder_changed:
+            self.v_theta0.set("0.0")
 
         if p_detected.get("rotation_dir") in ("ccw", "cw"):
             self.v_rot_dir.set(p_detected["rotation_dir"])
@@ -1940,8 +1962,22 @@ class VAWTPostApp(ctk.CTk, TkinterDnD.DnDWrapper):  # type: ignore
             moment_center_confirmed=self.v_meta_center_ok.get(),
         )
 
-        for fld in ["U", "tsr", "omega", "R", "chord", "n_blades"]:
-            if getattr(p, fld, None) is not None:
+        auto_srcs = getattr(self, "_auto_param_sources", {}) or {}
+        preset_cfg = self.config_mgr.get_presets().get(p.preset_name, {}).get("params", {}) if p.preset_name else {}
+        var_lookup = {
+            "U": self.v_U, "tsr": self.v_tsr, "omega": self.v_omega,
+            "R": self.v_R, "chord": self.v_chord, "n_blades": self.v_nb,
+        }
+        for fld, fvar in var_lookup.items():
+            val_cur = getattr(p, fld, None)
+            if val_cur is None:
+                continue
+            cur_str = fvar.get().strip()
+            if fld in auto_srcs and cur_str == auto_srcs[fld][0]:
+                p.param_sources[fld] = auto_srcs[fld][1]
+            elif p.preset_name and preset_cfg.get(fld) is not None and abs(float(val_cur) - float(preset_cfg[fld])) < 1e-9:
+                p.param_sources[fld] = f"from preset '{p.preset_name}'"
+            else:
                 p.param_sources[fld] = "typed by user"
 
         errors = p.validate()

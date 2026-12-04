@@ -756,16 +756,24 @@ class ResultsFrame(ctk.CTkFrame):
     def populate(self, R_or_res: Dict[str, Any], figs: Optional[Dict[str, str]] = None) -> None:
         """Convenience method to populate ResultsFrame from result dict or summary."""
         if isinstance(R_or_res, dict) and "res" not in R_or_res and "summary" in R_or_res:
+            s_in = R_or_res["summary"]
+            rpm_in = s_in.get("rpm")
+            om_in = s_in.get("omega")
+            if om_in is None and rpm_in is not None:
+                om_in = float(rpm_in) * 2.0 * math.pi / 60.0
+            om_f = float(om_in) if om_in is not None else 0.0
+            trev_in = s_in.get("Trev", (2.0 * math.pi / om_f) if om_f > 0 else 0.0)
             R = {
                 "res": {
-                    "cp_mean": R_or_res["summary"].get("mean_cp", 0.0),
-                    "power_stable_W": R_or_res["summary"].get("mean_power_W", 0.0),
-                    "cm_mean": R_or_res["summary"].get("mean_torque_Nm", 0.0),
-                    "ct_mean": R_or_res["summary"].get("mean_ct", 0.0),
-                    "tsr": 3.5,
-                    "omega": 50.0,
-                    "Trev": 0.12,
-                    "is_stable": True,
+                    "cp_mean": s_in.get("mean_cp", 0.0),
+                    "power_stable_W": s_in.get("mean_power_W", 0.0),
+                    "cm_mean": s_in.get("mean_cm", 0.0),
+                    "torque_mean": s_in.get("mean_torque_Nm", 0.0),
+                    "ct_mean": s_in.get("mean_ct"),
+                    "tsr": s_in.get("tsr", 0.0),
+                    "omega": om_f,
+                    "Trev": float(trev_in or 0.0),
+                    "is_stable": bool(s_in.get("is_stable", False)),
                 },
                 "figs": figs or {},
                 "sel": [],
@@ -834,7 +842,9 @@ class ResultsFrame(ctk.CTkFrame):
         cp_st = float(cp_st_raw if cp_st_raw is not None else cp_val)
         self.card_cp_stable.lbl_val.configure(text=f"{cp_st:.4f}")  # type: ignore[attr-defined]
         st_revs = [str(k) for k in res.get("stable_revs", [])]
-        self.card_cp_stable.lbl_sub.configure(text=f"Stable {len(st_revs)} revs" if st_revs else "No stable revs")  # type: ignore[attr-defined]
+        st_n_val = int(res.get("stable_n") or 0)
+        st_sub_txt = f"Stable {st_n_val} revs" if (st_n_val > 0 and st_revs) else "No stable revs (fallback)"
+        self.card_cp_stable.lbl_sub.configure(text=st_sub_txt)  # type: ignore[attr-defined]
 
         cm_raw = res.get("cm_mean", 0.0)
         cm_str = f"{float(cm_raw):.3f}" if isinstance(cm_raw, (int, float)) else "n/a"
@@ -853,12 +863,21 @@ class ResultsFrame(ctk.CTkFrame):
 
         is_st = res.get("is_stable", False)
         tol_disp = p.stable_tol if p else 5.0
+        stab_note_ui = str(res.get("stability_note") or "")
         if is_st:
             self.card_status.lbl_val.configure(text="CONVERGED", text_color="#10B981")  # type: ignore[attr-defined]
             self.card_status.lbl_sub.configure(text=f"Tol: {tol_disp:g}% met")  # type: ignore[attr-defined]
         else:
             self.card_status.lbl_val.configure(text="NOT STABLE", text_color="#F59E0B")  # type: ignore[attr-defined]
-            self.card_status.lbl_sub.configure(text=f"Tol: {tol_disp:g}% not met")  # type: ignore[attr-defined]
+            if "periodicity" in stab_note_ui.lower():
+                sub_unconv = "Waveform periodicity > tol"
+            elif "drift" in stab_note_ui.lower():
+                sub_unconv = "3-rev drift > tol"
+            elif "custom selection" in stab_note_ui.lower():
+                sub_unconv = "Transient rev(s) selected"
+            else:
+                sub_unconv = f"Tol: {tol_disp:g}% not met"
+            self.card_status.lbl_sub.configure(text=sub_unconv)  # type: ignore[attr-defined]
 
         # 2. Update figure menus
         all_keys = list(self.figs.keys())
@@ -910,7 +929,7 @@ class ResultsFrame(ctk.CTkFrame):
             t_e = r.get("t_end", r.get("b", 0.0))
             cp_r = r.get("cp")
             cp_str = f"{float(cp_r):.4f}" if isinstance(cp_r, (int, float)) else "-"
-            is_st = r.get("is_stable_step") if "is_stable_step" in r else r.get("stable")
+            is_st = r.get("stable") if "stable" in r else r.get("is_stable_step")
             status = "STABLE" if is_st else "TRANSIENT"
 
             self.tree_rev.insert("", "end", values=(

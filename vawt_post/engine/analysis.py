@@ -584,7 +584,7 @@ def analyze(
             r["dct"] = None
             r["periodicity_metric"] = 0.0
             r["drift_3rev"] = None
-            r["is_stable_step"] = True
+            r["is_stable_step"] = False
             continue
 
         r_prev = revs[i - 1]
@@ -640,6 +640,8 @@ def analyze(
             )
 
     # Selection logic (default: trailing n_stable revolutions; optional: user-specified custom_revs)
+    stability_note = f"Trailing {stable_n} revolutions satisfied ±{p.stable_tol:g}% Cp, ≤{tol_periodicity * 100:g}% periodicity, and ≤{tol_drift * 100:g}% drift."
+    pre_slice_stable_n = stable_n
     custom_rev_indices = parse_custom_revs_spec(getattr(p, "custom_revs", None))
     if custom_rev_indices:
         out_of_range = [k for k in custom_rev_indices if k < 1 or k > n_full]
@@ -650,7 +652,7 @@ def analyze(
             )
         sel = [r for r in revs if r["k"] in custom_rev_indices]
         ns = len(sel)
-        is_stable = (stable_n >= min(max(p.n_stable, 1), n_full)) and drift_ok
+        is_stable = (stable_n >= min(max(p.n_stable, 2), n_full)) and drift_ok
     else:
         if p.n_stable == 0:
             ns = stable_n if stable_n > 1 else min(2, n_full)
@@ -660,6 +662,7 @@ def analyze(
         is_stable = (stable_n >= (ns if p.n_stable > 0 else 2)) and drift_ok
         if not is_stable:
             reason_note = ""
+            stability_note = f"Only {stable_n}/{ns} trailing rev(s) met ±{p.stable_tol:g}% tolerance"
             if revs and revs[-1].get("dcp") is not None:
                 last_r = revs[-1]
                 last_dcp = abs(float(last_r["dcp"]))
@@ -678,11 +681,15 @@ def analyze(
                         f"but cycle-to-cycle waveform RMS periodicity ({last_per * 100:.2f}%) exceeded the "
                         f"{tol_periodicity * 100:g}% threshold (typical of low-TSR vortex shedding / deep dynamic stall)."
                     )
+                    stability_note = f"|ΔCp| = {last_dcp * 100:.2f}% (< {p.stable_tol:g}%), but waveform periodicity {last_per * 100:.2f}% > {tol_periodicity * 100:g}%"
                 elif not drift_ok and stable_n >= (ns if p.n_stable > 0 else 2) and drift_last_3 is not None:
                     reason_note = (
                         f" Note: trailing revolutions met step tolerance, but 3-rev drift ({drift_last_3 * 100:.2f}%) "
                         f"exceeded {tol_drift * 100:.2f}%."
                     )
+                    stability_note = f"3-rev drift {drift_last_3 * 100:.2f}% exceeded {tol_drift * 100:g}% limit"
+                elif not last_c1:
+                    stability_note = f"Last-rev |ΔCp| = {last_dcp * 100:.2f}% (≥ {p.stable_tol:g}% threshold)"
             warnings.append(
                 f"Cp is NOT yet stable: only {stable_n} trailing revolution(s) satisfy stability criteria "
                 f"(user requested {ns}). The last {ns} revolutions are reported anyway; run the CFD simulation longer for full convergence."
@@ -792,7 +799,16 @@ def analyze(
         ]
         revs_stable = [r for r in sel if r["stable"]] or sel
         stable_n = sum(1 for r in sel if r["stable"])
-        is_stable = (stable_n == len(sel)) and drift_ok
+        all_sel_stable = (stable_n == len(sel)) and (pre_slice_stable_n >= 2) and drift_ok
+        is_stable = all_sel_stable
+        if not is_stable:
+            stability_note = f"Custom selection ({', '.join(str(r['k']) for r in sel)}): {stable_n}/{len(sel)} rev(s) in converged plateau"
+            warnings.append(
+                f"Selected specific revolution(s) ({', '.join(str(r['k']) for r in sel)}) include transient / unconverged cycle(s) "
+                f"({stable_n} of {len(sel)} selected revolution(s) belong to the ≥2-rev converged plateau)."
+            )
+        else:
+            stability_note = f"Selected {len(sel)} revolution(s) all within converged plateau (±{p.stable_tol:g}%)"
         if have_blades:
             cp_blades_val = float(np.mean([r["cp"] for r in sel]))
         elif have_shaft:
@@ -812,7 +828,7 @@ def analyze(
     ct_stable_mean = float(np.mean([r["ct"] for r in revs_stable])) if Ct is not None else None
     cy_stable_mean = float(np.mean([r["cy"] for r in revs_stable])) if Cy is not None else None
     power_stable_W = cp_stable_mean * Pref
-    stable_revs_k = [r["k"] for r in revs_stable]
+    stable_revs_k = [r["k"] for r in revs_stable] if stable_n > 0 else []
 
     # Whole analysis (all completed revolutions) metrics
     cp_all_mean = float(np.mean([r["cp"] for r in revs]))
@@ -822,10 +838,11 @@ def analyze(
     ct_all_mean = float(np.mean([r["ct"] for r in revs])) if Ct is not None else None
     cy_all_mean = float(np.mean([r["cy"] for r in revs])) if Cy is not None else None
 
+    st_k_note = f" ({', '.join(f'rev {k}' for k in stable_revs_k)})" if stable_revs_k else ""
     if custom_rev_indices:
-        log(f"{n_full} complete revolutions; trailing stable set = {stable_n} ({', '.join(f'rev {k}' for k in stable_revs_k)}); reporting custom selected revolution(s): {', '.join(str(r['k']) for r in sel)}.")
+        log(f"{n_full} selected revolution(s); stable in selection = {stable_n}{st_k_note}; reporting custom selected revolution(s): {', '.join(str(r['k']) for r in sel)}.")
     else:
-        log(f"{n_full} complete revolutions; trailing stable set = {stable_n} ({', '.join(f'rev {k}' for k in stable_revs_k)}); reporting last {ns}.")
+        log(f"{n_full} complete revolutions; trailing stable set = {stable_n}{st_k_note}; reporting last {ns}.")
 
     # ---- Azimuth-resolved results (reported revolutions) ----------------------------
     az: Dict[str, Any] = {"theta": centers, "rev": []}
@@ -925,6 +942,7 @@ def analyze(
         "cp_last_change": revs[-1]["dcp"],
         "stable_n": stable_n,
         "is_stable": is_stable,
+        "stability_note": stability_note,
         "cm_mean": cm_mean_val,
         "cm_min": cm_min_val,
         "cm_max": cm_max_val,
@@ -1413,6 +1431,8 @@ def export_timeseries_csv(R: Dict[str, Any], path: str) -> None:
     if d["Cy"] is not None:
         headers.append("Cy")
 
+    revs_csv = R.get("revs") or []
+    t_origin_csv = (revs_csv[0]["a"] - (revs_csv[0]["k"] - 1) * res["Trev"]) if revs_csv else float(d["t"][0])
     with open(path, "w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
         writer.writerow(headers)
@@ -1421,7 +1441,7 @@ def export_timeseries_csv(R: Dict[str, Any], path: str) -> None:
             row = [
                 int(d["step"][i]),
                 f"{d['t'][i]:.6e}",
-                f"{(d['t'][i] - d['t'][0]) / res['Trev']:.4f}",
+                f"{(d['t'][i] - t_origin_csv) / res['Trev']:.4f}",
                 f"{d['TH'][0][i]:.2f}",
             ] + [f"{d['TH'][k][i]:.2f}" for k in range(1, nb)] + [
                 f"{d['Mrot'][i]:.6e}",

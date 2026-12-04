@@ -1144,6 +1144,35 @@ def export_stitched_report_files(
                 if det_sd.get(k_copy) is not None and k_copy not in sidecar:
                     sidecar[k_copy] = det_sd[k_copy]
 
+        # 1b. If prior_source is a .zip archive, inspect lightweight setup/sidecar files inside it
+        if f.prior_source and os.path.isfile(f.prior_source) and f.prior_source.lower().endswith(".zip"):
+            try:
+                import tempfile as _tmpf
+                import zipfile as _zipf
+                _meta_exts = (".xml", ".set", ".trn", ".log", ".jou", ".json", ".cas")
+                with _tmpf.TemporaryDirectory() as _ztd, _zipf.ZipFile(f.prior_source, "r") as _zf:
+                    _extracted_dirs: List[str] = []
+                    for _zi in _zf.infolist():
+                        if _zi.is_dir() or _zi.file_size > 16 * 1024 * 1024:
+                            continue
+                        _zlow = _zi.filename.lower()
+                        if _zlow.endswith(_meta_exts) or os.path.basename(_zlow) == "_stitched_case_params.json":
+                            _dest_z = _zf.extract(_zi, _ztd)
+                            _dz = os.path.dirname(_dest_z)
+                            if _dz not in _extracted_dirs:
+                                _extracted_dirs.append(_dz)
+                    for _dz in _extracted_dirs:
+                        det_z = detect_folder_simulation_parameters(_dz)
+                        for k_copy in (
+                            "omega", "U", "tsr", "R", "chord", "n_blades", "rho", "mu", "dt",
+                            "rotation_dir", "theta0", "turb_model", "cells", "nodes",
+                            "iterations", "space", "time_formulation",
+                        ):
+                            if det_z.get(k_copy) is not None and k_copy not in sidecar:
+                                sidecar[k_copy] = det_z[k_copy]
+            except Exception:
+                pass
+
         # 2. Backfill any remaining fields from active Params `p`
         if p is not None:
             for k_p, v_p in (

@@ -388,7 +388,7 @@ class LiveParamsEditDialog(ctk.CTkToplevel):
             tsr_val = _pf(self.v_tsr, "Tip speed ratio λ", None)
             w_val = _pf(self.v_omega, "Rotor speed ω", None)
             r_val = _pf(self.v_R, "Rotor radius R", None)
-            c_val = _pf(self.v_chord, "Blade chord c", 0.06)
+            c_val = _pf(self.v_chord, "Blade chord c", None)
             nb_val = _pi(self.v_nb, "Number of blades N", 3)
             tol_val = _pf(self.v_tol, "Stability tolerance (%)", 5.0)
             nstable_val = _pi(self.v_nstable, "Required stable revolutions", 2)
@@ -511,22 +511,28 @@ class LiveMonitorFrame(ctk.CTkFrame):
                 if isinstance(saved.get("live_params"), dict):
                     try:
                         lp = saved["live_params"]
+                        def _opt_f(val: Any, default: Optional[float] = None) -> Optional[float]:
+                            return float(val) if val is not None else default
+                        def _opt_i(val: Any, default: int = 3) -> int:
+                            return int(val) if val is not None else default
+                        u_lp = _opt_f(lp.get("U"), 8.0)
+                        tsr_lp = _opt_f(lp.get("tsr"), None if lp.get("omega") is not None else 3.5)
                         self.live_params = Params(
-                            U=float(lp.get("U", 8.0)),
-                            tsr=float(lp["tsr"]) if lp.get("tsr") is not None else 3.5,
-                            omega=float(lp["omega"]) if lp.get("omega") is not None else None,
-                            R=float(lp.get("R", 0.5)),
-                            chord=float(lp.get("chord", 0.06)),
-                            n_blades=int(lp.get("n_blades", 3)),
-                            rho=float(lp.get("rho", 1.225)),
-                            mu=float(lp.get("mu", 1.7894e-5)),
-                            depth=float(lp.get("depth", 1.0)),
-                            dt=float(lp["dt"]) if lp.get("dt") is not None else None,
-                            stable_tol=float(lp.get("stable_tol", 5.0)),
-                            n_stable=int(lp.get("n_stable", 2)),
-                            bin_deg=float(lp.get("bin_deg", 1.0)),
-                            rotation_dir=str(lp.get("rotation_dir", "ccw")),
-                            theta0=float(lp.get("theta0", 0.0) or 0.0),
+                            U=u_lp,
+                            tsr=tsr_lp,
+                            omega=_opt_f(lp.get("omega"), None),
+                            R=_opt_f(lp.get("R"), 0.5),
+                            chord=_opt_f(lp.get("chord"), None),
+                            n_blades=_opt_i(lp.get("n_blades"), 3),
+                            rho=float(_opt_f(lp.get("rho"), 1.225) or 1.225),
+                            mu=float(_opt_f(lp.get("mu"), 1.7894e-5) or 1.7894e-5),
+                            depth=float(_opt_f(lp.get("depth"), 1.0) or 1.0),
+                            dt=_opt_f(lp.get("dt"), None),
+                            stable_tol=float(_opt_f(lp.get("stable_tol"), 5.0) or 5.0),
+                            n_stable=_opt_i(lp.get("n_stable"), 2),
+                            bin_deg=float(_opt_f(lp.get("bin_deg"), 1.0) or 1.0),
+                            rotation_dir=str(lp.get("rotation_dir") or "ccw"),
+                            theta0=float(_opt_f(lp.get("theta0"), 0.0) or 0.0),
                         )
                         self._manual_params_override = bool(saved.get("manual_params_override", False))
                     except Exception:
@@ -1743,6 +1749,7 @@ class LiveMonitorFrame(ctk.CTkFrame):
             ax.tick_params(colors=text_col, labelsize=8, pad=2)
             ax.grid(True, linestyle="--", alpha=0.3, color=grid_col)
             for spine in ax.spines.values():
+                spine.set_visible(True)
                 spine.set_color(grid_col)
 
         self.canvas.draw_idle()
@@ -1904,6 +1911,7 @@ class LiveMonitorFrame(ctk.CTkFrame):
             ax.set_facecolor("#1A1A1A")
             ax.grid(True, linestyle="--", alpha=0.3, color=grid_col)
             for spine in ax.spines.values():
+                spine.set_visible(True)
                 spine.set_color(grid_col)
             # Suppress additive "+2.04e-1" axis offset text that collides with subplot titles
             try:
@@ -2098,8 +2106,24 @@ class LiveMonitorFrame(ctk.CTkFrame):
                 ax.set_xlabel("Frequency (Hz)", color=text_col, fontsize=8, labelpad=2)
 
             elif "10. y+" in p_name:
-                ax.set_title("10. Wall y+ History", color=text_col, fontsize=title_fs, weight="bold", pad=4)
-                ax.text(0.5, 0.5, "y+ monitoring requires Fluent y+ report file", ha="center", va="center", color="gray", transform=ax.transAxes, fontsize=8, clip_on=True)
+                yp_vals = ts.get("yplus") if ts else None
+                yp_times = ts.get("yplus_t") if ts else None
+                if yp_vals is not None and yp_times is not None and len(yp_vals) > 0 and len(yp_times) == len(yp_vals):
+                    yp_t_np = np.asarray(yp_times, dtype=float)
+                    yp_v_np = np.asarray(yp_vals, dtype=float)
+                    if self.window_mode != "All" and len(t_arr) > 0:
+                        yp_m = yp_t_np >= float(np.asarray(t_arr)[mask][0]) if (mask is not None and np.any(mask)) else slice(None)
+                        yp_t_np = yp_t_np[yp_m]
+                        yp_v_np = yp_v_np[yp_m]
+                    if len(yp_v_np) > 0:
+                        ax.plot(yp_t_np, yp_v_np, color="#38BDF8", lw=1.2, label=f"Wall y+ (max={float(np.max(yp_v_np)):.2f})")
+                        ax.axhline(1.0, color="#10B981", linestyle="--", lw=1.0, alpha=0.8, label="y+ ≤ 1 (Good)")
+                        ax.axhline(5.0, color="#F59E0B", linestyle=":", lw=1.0, alpha=0.8, label="y+ ≤ 5 (Caution)")
+                        ax.legend(fontsize=6.8, loc="upper right", framealpha=0.7)
+                    ax.set_title("10. Wall y+ History", color=text_col, fontsize=title_fs, weight="bold", pad=4)
+                else:
+                    ax.set_title("10. Wall y+ History", color=text_col, fontsize=title_fs, weight="bold", pad=4)
+                    ax.text(0.5, 0.5, "y+ monitoring requires Fluent y+ report file", ha="center", va="center", color="gray", transform=ax.transAxes, fontsize=8, clip_on=True)
                 ax.set_ylabel("y+", color=text_col, fontsize=8, labelpad=3)
                 ax.set_xlabel("Flow Time (s)", color=text_col, fontsize=8, labelpad=2)
 
@@ -2877,7 +2901,8 @@ class LiveMonitorFrame(ctk.CTkFrame):
             if self.live_params is not None and self.live_params.n_stable is not None:
                 try:
                     ns_raw: Any = self.live_params.n_stable
-                    req_stable = int(ns_raw)
+                    ns_int = int(ns_raw)
+                    req_stable = 2 if ns_int <= 0 else ns_int
                 except (ValueError, TypeError):
                     req_stable = 2
             try:
@@ -3067,7 +3092,7 @@ class LiveMonitorFrame(ctk.CTkFrame):
             tol_abs = float(getattr(new_p, "stable_tol_abs", 0.001) or 0.001)
             tol_per = float(getattr(new_p, "periodicity_tol", 0.01) or 0.01)
             _drift_tol_ui = getattr(new_p, "drift_tol", None)
-            tol_drift = float(_drift_tol_ui) if _drift_tol_ui is not None else (2.0 * tol_rel)
+            tol_drift = (float(_drift_tol_ui) / 100.0) if _drift_tol_ui is not None else (2.0 * tol_rel)
             revs_h = self.latest_snapshot.rev_history
             for r in revs_h:
                 if r.get("dcp") is not None:
@@ -3275,7 +3300,7 @@ class LiveMonitorFrame(ctk.CTkFrame):
             tsr=float(tsr_val) if tsr_val is not None else None,
             omega=float(w_val) if w_val is not None else None,
             R=float(r_val),
-            chord=float(c_val),
+            chord=float(c_val) if c_val is not None else None,
             n_blades=int(nb_val),
             rho=float(rho_val),
             mu=float(mu_val),
@@ -3935,8 +3960,19 @@ class LiveMonitorFrame(ctk.CTkFrame):
                     if not getattr(self, "_is_closing", False):
                         if self.is_monitoring:
                             self.btn_finalize.configure(state="normal")
-                        if self.app and hasattr(self.app, "results_frame"):
-                            self.app.results_frame.set_results(res)
+                        if self.app:
+                            self.app.current_result = res
+                            if res.get("xlsx"):
+                                self.app.output_folder = os.path.dirname(res["xlsx"])
+                            if hasattr(self.app, "open_dir_btn"):
+                                self.app.open_dir_btn.configure(state="normal")
+                            if hasattr(self.app, "results_frame"):
+                                self.app.results_frame.set_results(res)
+                            if hasattr(self.app, "preview_frame") and res.get("figs"):
+                                self.app.preview_frame.set_figures(res["figs"], "03_cp_vs_azimuth.png")
+                            self.app.has_new_results = True
+                            if hasattr(self.app, "_update_tab_badges"):
+                                self.app._update_tab_badges()
                         messagebox.showinfo(
                             "Finalize Run",
                             f"Offline analysis pipeline completed on accumulated live data!\nSaved to: {out_dir}",

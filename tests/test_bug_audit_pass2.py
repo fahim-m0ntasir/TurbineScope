@@ -478,10 +478,127 @@ def test_stitched_sidecar_and_continuity_report_autodetect(tmp_path):
     os.remove(sidecar)
     # Place a sidecar in prior_dir (simulating prior Fluent folder metadata)
     with open(prior_dir / "_stitched_case_params.json", "w", encoding="utf-8") as fh:
-        json.dump({"omega": 100.0, "U": 7.0, "R": 0.35, "n_blades": 3, "rho": 1.225, "mu": 1.7894e-5}, fh)
+        json.dump({"omega": 100.0, "U": 7.0, "R": 0.35, "n_blades": 3, "rho": 1.225, "mu": 1.7894e-5, "theta0": 331.6}, fh)
     det2 = detect_folder_simulation_parameters(str(out_dir))
     assert det2["omega"] == pytest.approx(100.0)
     assert det2["U"] == pytest.approx(7.0)
     assert det2["R"] == pytest.approx(0.35)
+    assert det2["theta0"] == pytest.approx(331.6)
+
+
+def test_pass3_rotation_dir_reset_drift_tol_units_and_rev1_status(tmp_path):
+    """Verify CW->CCW rotation_dir detection, drift_tol % unit parity, Rev 1 transient status, and y+ live reader."""
+    from vawt_post.engine.live_monitor import LiveMonitorEngine
+    from vawt_post.engine.parser import detect_folder_simulation_parameters
+
+    # 1. CW -> CCW rotation_dir must explicitly report "ccw" for positive omega
+    cw_dir = tmp_path / "cw_case"
+    ccw_dir = tmp_path / "ccw_case"
+    cw_dir.mkdir()
+    ccw_dir.mkdir()
+    (cw_dir / "case.set").write_text("((mrf-omega (constant . -80.0)) (reference-velocity 7.0))\n", encoding="utf-8")
+    (ccw_dir / "case.set").write_text("((mrf-omega (constant . 80.0)) (reference-velocity 7.0))\n", encoding="utf-8")
+    assert detect_folder_simulation_parameters(str(cw_dir))["rotation_dir"] == "cw"
+    assert detect_folder_simulation_parameters(str(ccw_dir))["rotation_dir"] == "ccw"
+
+    # 2. Params.validate() rejects non-positive drift_tol / stable_tol_abs / periodicity_tol
+    p_bad = Params(U=7.0, omega=40.0, R=0.35, n_blades=3, drift_tol=-1.0, periodicity_tol=0.0, stable_tol_abs=-0.1)
+    errs = p_bad.validate()
+    assert len(errs) >= 3
+
+    # 3. drift_tol = 1.5 (%) must reject a 2.0% 3-rev monotonic drift in BOTH analyze() and LiveMonitorEngine
+    omega = 40.0
+    Trev = 2.0 * math.pi / omega
+    steps = np.arange(0, 4 * 360 + 1, dtype=np.int64)
+    t = steps * (Trev / 360.0)
+    # Rev 1..4 with +1.0% step per rev -> step dcp=1.0% (< 2.0% stable_tol), 3-rev drift = 2.01% (> 1.5% drift_tol!)
+    rev_idx = np.minimum(np.floor(t / Trev).astype(int), 3)
+    scale = (1.01 ** rev_idx)
+    m_drift = scale * (0.8 + 0.25 * np.sin(3.0 * omega * t))
+    f_drift = str(tmp_path / "moment_drift.out")
+    f_yp = str(tmp_path / "wall-yplus-rfile.out")
+    write_fluent_report_file(f_drift, steps, m_drift, t, column_name="moment-total")
+    write_fluent_report_file(f_yp, steps[:50], np.full(50, 0.85), t[:50], column_name="wall-yplus")
+
+    p_drift = Params(
+        U=7.0, omega=omega, R=0.35, chord=0.04, n_blades=3,
+        stable_tol=2.0, drift_tol=1.5, periodicity_tol=0.05, n_stable=2,
+    )
+    in_d = InputFiles(total=f_drift)
+    res_d = analyze(p_drift, in_d)
+    lm_d = LiveMonitorEngine(p_drift, in_d, watch_dir=str(tmp_path))
+    snap_d = lm_d.tick_full()
+
+    assert res_d["revs"][0]["is_stable_step"] is False  # Rev 1 is startup, not stable step
+    assert res_d["res"]["is_stable"] is False
+    assert snap_d.kpi["stable_n"] == 0
+    assert "yplus" in snap_d.timeseries and len(snap_d.timeseries["yplus"]) == 50
+
+
+def test_pass3_aeropost_preserves_multicriteria_instability_and_cw_workbench(tmp_path):
+    """Verify AeroPost does not overwrite unconverged multi-criteria Summary status, and CW Workbench sign is positive."""
+    import openpyxl
+    from vawt_post.engine.analysis import export_timeseries_csv, run_pipeline
+    from vawt_post.engine.excel_post import process_and_embed_aeropost_graphs
+    from vawt_post.engine.workbench import evaluate_systems_comparison, evaluate_tsr_sweep
+
+    # 1. AeroPost preserves multi-criteria TRANSIENT/UNSTABLE flag & instantaneous extrema
+    omega = 40.0
+    Trev = 2.0 * math.pi / omega
+    steps = np.arange(0, 4 * 360 + 1, dtype=np.int64)
+    t = steps * (Trev / 360.0)
+    rev_idx = np.floor(t / Trev).astype(int)
+    sign_alt = np.where((rev_idx % 2) == 0, 1.0, -1.0)
+    m_jit = 0.8 + 0.30 * np.sin(3.0 * omega * t) + 0.06 * sign_alt * np.cos(omega * t)
+    f_jit = str(tmp_path / "jit_tot.out")
+    write_fluent_report_file(f_jit, steps, m_jit, t, column_name="moment-total")
+
+    p_jit = Params(U=7.0, omega=omega, R=0.35, chord=0.04, n_blades=3, stable_tol=0.5, periodicity_tol=0.01, n_stable=2)
+    out_p = str(tmp_path / "out_aero")
+    R_jit = run_pipeline(p_jit, InputFiles(total=f_jit), out_p, make_figs=False)
+    assert R_jit["res"]["is_stable"] is False
+    assert R_jit["res"]["stable_revs"] == []
+
+    aero_sum = process_and_embed_aeropost_graphs(R_jit["xlsx"])
+    assert aero_sum["is_stable"] is False
+    wb = openpyxl.load_workbook(R_jit["xlsx"], data_only=False)
+    ws = wb["Summary"]
+    flags = {
+        str(ws.cell(r, 1).value).strip(): ws.cell(r, 2).value
+        for r in range(1, ws.max_row + 1)
+        if ws.cell(r, 1).value
+    }
+    wb.close()
+    assert flags.get("Convergence stability flag") == "TRANSIENT/UNSTABLE"
+
+    # 2. custom_revs CSV preserves true revolution origin (Rev 3 starts at 2.0000, not 0.0000)
+    p_cust = Params(U=7.0, omega=omega, R=0.35, chord=0.04, n_blades=3, custom_revs="3-4")
+    R_cust = analyze(p_cust, InputFiles(total=f_jit))
+    csv_p = str(tmp_path / "ts_cust.csv")
+    export_timeseries_csv(R_cust, csv_p)
+    lines_csv = open(csv_p, encoding="utf-8").read().splitlines()
+    first_rev_col = float(lines_csv[1].split(",")[2])
+    assert first_rev_col == pytest.approx(2.0, abs=1e-2)
+
+    # 3. CW Workbench system (omega < 0, raw moment < 0) yields positive torque AND positive Cp
+    f_cw = str(tmp_path / "cw_wb_tot.out")
+    write_fluent_report_file(f_cw, steps, -np.full_like(t, 0.75), t, column_name="moment-total")
+    sys_cw = FluentSystemInfo(
+        system_id="FFF-CW",
+        system_dir=str(tmp_path),
+        fluent_dir=str(tmp_path),
+        velocity=7.0,
+        omega=-40.0,
+        rotor_radius=0.35,
+        time_step=float(Trev / 360.0),
+        total_moment_file=f_cw,
+    )
+    sweep = evaluate_tsr_sweep([sys_cw], rotor_radius=0.35)
+    comp = evaluate_systems_comparison([sys_cw], rotor_radius=0.35)
+    assert sweep["points"][0]["mean_torque"] == pytest.approx(0.75, rel=1e-3)
+    assert sweep["points"][0]["mean_cp"] > 0.0
+    assert comp["systems"][0]["mean_moment"] == pytest.approx(0.75, rel=1e-3)
+    assert comp["systems"][0]["mean_cp"] == pytest.approx(sweep["points"][0]["mean_cp"], rel=1e-4)
+
 
 

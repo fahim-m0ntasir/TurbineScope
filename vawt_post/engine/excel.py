@@ -120,6 +120,14 @@ def write_excel(
         last_dcp_rel = abs(float(res.get("cp_last_change") or 0.0))
 
     is_stable_flag = bool(res.get("is_stable", False))
+    dcp_cmp_sym = "<" if (last_dcp_rel * 100.0) < tol_pct else "≥"
+    stab_flag_note = res.get("stability_note") or f"Relative ΔCp = {last_dcp_rel * 100:.2f}% ({dcp_cmp_sym} {tol_pct:g}% threshold)"
+    st_revs_list = res.get("stable_revs") or []
+    st_revs_note = (
+        f"Average over consecutive stable revs ({', '.join(str(k) for k in st_revs_list)})"
+        if st_revs_list
+        else "Fallback: average of reported revs (0 consecutive stable revs)"
+    )
     cp_blades_disp = res["cp_blades_only"] if res.get("cp_blades_only") is not None else "n/a"
     cp_total_disp = res["cp_total_file"] if res.get("cp_total_file") is not None else "n/a"
     aitken_disp = res["cp_extrapolated_aitken"] if res.get("cp_extrapolated_aitken") is not None else "n/a"
@@ -130,7 +138,7 @@ def write_excel(
     if is_custom_revs:
         rows = [
             ("Mean Cp of reported revolutions", _sel_avg_formula("D"), "-", "Live Excel formula averaging selected revolution(s)", "0.0000"),
-            ("Convergence stability flag", "PERIODIC STABLE" if is_stable_flag else "TRANSIENT/UNSTABLE", "-", f"Relative ΔCp = {last_dcp_rel * 100:.2f}% (< {tol_pct:g}% threshold)", None),
+            ("Convergence stability flag", "PERIODIC STABLE" if is_stable_flag else "TRANSIENT/UNSTABLE", "-", stab_flag_note, None),
             ("Period-2 sub-harmonic oscillation", "DETECTED (Sub-harmonic instability)" if res.get("has_period_2") else "None (Period-1 synchronized)", "-", f"Spectral amplitude at 0.5x rotor freq: {res.get('period_2_ratio', 0.0) * 100:.1f}%", None),
             ("Cp (blades only)", cp_blades_disp, "-", "Isolated aerodynamic blade torque power coefficient", "0.0000" if isinstance(cp_blades_disp, (int, float)) else None),
             ("Cp (total file)", cp_total_disp, "-", "Total rotor moment file power coefficient", "0.0000" if isinstance(cp_total_disp, (int, float)) else None),
@@ -155,11 +163,11 @@ def write_excel(
     else:
         rows = [
             ("Mean Cp of reported revolutions", _sel_avg_formula("D"), "-", "Live Excel formula averaging reported revolutions", "0.0000"),
-            ("Mean Cp of trailing stable revolutions", res.get("cp_trailing_stable_mean", res["cp_mean"]), "-", f"Average over consecutive stable revs ({', '.join(str(k) for k in res.get('stable_revs', []))})", "0.0000"),
+            ("Mean Cp of trailing stable revolutions", res.get("cp_trailing_stable_mean", res["cp_mean"]), "-", st_revs_note, "0.0000"),
             ("Mean Cp of all complete revolutions", f"=AVERAGE(Revolutions!D5:D{len(revs)+4})", "-", f"Whole-analysis average across all {res['n_full']} complete revolutions", "0.0000"),
             ("Estimated converged Cp (Aitken extrapolation)", aitken_disp, "-", "Asymptotic limit from geometric progression of rev differences", "0.0000" if isinstance(aitken_disp, (int, float)) else None),
             ("Extra revolutions needed to converge", extra_revs_disp, "revs", "Estimated revolutions to reach stability tolerance", "0" if isinstance(extra_revs_disp, (int, float)) else None),
-            ("Convergence stability flag", "PERIODIC STABLE" if is_stable_flag else "TRANSIENT/UNSTABLE", "-", f"Last 2 revs relative ΔCp = {last_dcp_rel * 100:.2f}% (< {tol_pct:g}% threshold)", None),
+            ("Convergence stability flag", "PERIODIC STABLE" if is_stable_flag else "TRANSIENT/UNSTABLE", "-", stab_flag_note, None),
             ("Period-2 sub-harmonic oscillation", "DETECTED (Sub-harmonic instability)" if res.get("has_period_2") else "None (Period-1 synchronized)", "-", f"Spectral amplitude at 0.5x rotor freq: {res.get('period_2_ratio', 0.0) * 100:.1f}%", None),
             ("Cp (blades only)", cp_blades_disp, "-", "Isolated aerodynamic blade torque power coefficient", "0.0000" if isinstance(cp_blades_disp, (int, float)) else None),
             ("Cp (total file)", cp_total_disp, "-", "Total rotor moment file power coefficient", "0.0000" if isinstance(cp_total_disp, (int, float)) else None),
@@ -171,7 +179,7 @@ def write_excel(
 
             # Moment Coefficient (Cm) multi-scope
             ("Mean moment coefficient Cm of reported revolutions", _sel_avg_formula("F"), "-", "Cm = M / (½ρU²A·R) averaged over reported revolutions", "0.0000"),
-            ("Mean moment coefficient Cm of trailing stable revolutions", res.get("cm_stable_mean", res["cm_mean"]), "-", f"Average over consecutive stable revs ({', '.join(str(k) for k in res.get('stable_revs', []))})", "0.0000"),
+            ("Mean moment coefficient Cm of trailing stable revolutions", res.get("cm_stable_mean", res["cm_mean"]), "-", st_revs_note, "0.0000"),
             ("Mean moment coefficient Cm of all complete revolutions", f"=AVERAGE(Revolutions!F5:F{len(revs)+4})", "-", f"Whole-analysis average across all {res['n_full']} complete revolutions", "0.0000"),
 
             # Rotor Torque multi-scope
@@ -249,10 +257,10 @@ def write_excel(
     else:
         q_up = q_lee = q_down = q_wind = 0.0
     rows += [
-        ("Power share: Upwind sector [45°–135°]", q_up, "%", "Rotor front quadrant power extraction", "0.0%"),
-        ("Power share: Leeward sector [135°–225°]", q_lee, "%", "Leeward dynamic wake transition quadrant", "0.0%"),
-        ("Power share: Downwind sector [225°–315°]", q_down, "%", "Downwind passage power extraction", "0.0%"),
-        ("Power share: Windward sector [315°–45°]", q_wind, "%", "Upstream advancing quadrant power extraction", "0.0%"),
+        ("Power share: Upwind sector [45°–135°]", q_up, "", "Rotor front quadrant power extraction", "0.0%"),
+        ("Power share: Leeward sector [135°–225°]", q_lee, "", "Leeward dynamic wake transition quadrant", "0.0%"),
+        ("Power share: Downwind sector [225°–315°]", q_down, "", "Downwind passage power extraction", "0.0%"),
+        ("Power share: Windward sector [315°–45°]", q_wind, "", "Upstream advancing quadrant power extraction", "0.0%"),
     ]
 
     if "shaft_mean_moment" in res and res["shaft_mean_moment"] is not None:
@@ -353,6 +361,8 @@ def write_excel(
         ("Moment sign setting", p.moment_sign, "-", f"Applied: {res['sign']:+.0f}"),
         ("Stability tolerance (relative)", p.stable_tol, "%", p.get_source("stable_tol")),
         ("Stability tolerance (absolute)", getattr(p, "stable_tol_abs", 0.001), "-", "Default 0.001"),
+        ("Waveform periodicity tolerance", float(getattr(p, "periodicity_tol", 0.01) or 0.01) * 100.0, "%", "Cycle-to-cycle RMS / peak-to-peak"),
+        ("3-revolution drift tolerance", float(p.drift_tol) if getattr(p, "drift_tol", None) is not None else (2.0 * p.stable_tol), "%", "2 × relative tolerance" if getattr(p, "drift_tol", None) is None else p.get_source("drift_tol")),
         ("Reported revolutions count", p.n_stable, "-", p.get_source("n_stable")),
         ("Specific revolutions filter", str(p.custom_revs).strip() if is_custom_revs else "None (Default trailing stable)", "-", "Revolution selection"),
         ("Azimuth bin width", p.bin_deg, "deg", p.get_source("bin_deg")),

@@ -562,9 +562,31 @@ class LiveMonitorEngine:
         self.tick()
         return self.get_snapshot(target_revs=target_revs, is_full_refresh=True)
 
+    def _discover_yplus_file(self) -> Optional[str]:
+        """Locate an optional Fluent wall y+ monitor file in watch_dir or alongside input files."""
+        cand_dir = self.watch_dir
+        if not cand_dir or not os.path.isdir(cand_dir):
+            for fp in ([self.f.total, self.f.shaft, self.f.fx, self.f.fy] + list(self.f.blades or [])):
+                if fp and os.path.isfile(fp):
+                    cand_dir = os.path.dirname(os.path.abspath(fp))
+                    break
+        if not cand_dir or not os.path.isdir(cand_dir):
+            return None
+        try:
+            for fn in sorted(os.listdir(cand_dir)):
+                low = fn.lower()
+                if low.endswith((".out", ".txt", ".dat")) and any(k in low for k in ("yplus", "y-plus", "y_plus")):
+                    full_p = os.path.join(cand_dir, fn)
+                    if os.path.isfile(full_p):
+                        return full_p
+        except Exception:
+            pass
+        return None
+
     def init_readers(self) -> None:
         """Initialize incremental file readers for all assigned monitor files."""
         self.readers.clear()
+        self.yplus_reader: Optional[IncrementalFileReader] = None
         if self.f.total and os.path.isfile(self.f.total):
             self.readers["total"] = IncrementalFileReader(self.f.total, "total")
         for i, bp in enumerate(self.f.blades):
@@ -580,6 +602,9 @@ class LiveMonitorEngine:
             self.readers["fx_shaft"] = IncrementalFileReader(self.f.fx_shaft, "fx_shaft")
         if self.f.fy_shaft and os.path.isfile(self.f.fy_shaft):
             self.readers["fy_shaft"] = IncrementalFileReader(self.f.fy_shaft, "fy_shaft")
+        yp_path = self._discover_yplus_file()
+        if yp_path:
+            self.yplus_reader = IncrementalFileReader(yp_path, "yplus")
 
     def _check_late_files(self) -> None:
         """Attach monitor files that appear after monitoring started (throttled folder scan)."""
@@ -645,6 +670,11 @@ class LiveMonitorEngine:
             self.readers["fx_shaft"] = IncrementalFileReader(self.f.fx_shaft, "fx_shaft")
         if self.f.fy_shaft and "fy_shaft" not in self.readers and os.path.isfile(self.f.fy_shaft):
             self.readers["fy_shaft"] = IncrementalFileReader(self.f.fy_shaft, "fy_shaft")
+        if getattr(self, "yplus_reader", None) is None:
+            yp_late = self._discover_yplus_file()
+            if yp_late:
+                self.yplus_reader = IncrementalFileReader(yp_late, "yplus")
+                self.add_alert("INFO", f"Attached wall y+ monitor '{os.path.basename(yp_late)}'", key="yplus_attached")
         if set(self.readers.keys()) != prev_roles:
             self._force_reprocess = True
 
@@ -671,6 +701,13 @@ class LiveMonitorEngine:
         """Lightweight tick: read new bytes and check file statuses without heavy computations."""
         self._check_late_files()
         new_data_found = False
+        yp_rd = getattr(self, "yplus_reader", None)
+        if yp_rd is not None:
+            yp_cnt, _, _, _ = yp_rd.read_new_chunk()
+            if yp_cnt > 0:
+                new_data_found = True
+            if getattr(yp_rd, "restart_detected", False):
+                yp_rd.restart_detected = False
         restarted_files: List[Tuple[str, str]] = []
         for role, reader in self.readers.items():
             count, _, _, _ = reader.read_new_chunk()
@@ -1149,7 +1186,7 @@ class LiveMonitorEngine:
             tol_abs = float(getattr(self.p, "stable_tol_abs", 0.001) or 0.001)
             tol_periodicity = float(getattr(self.p, "periodicity_tol", 0.01) or 0.01)
             _drift_tol_raw = getattr(self.p, "drift_tol", None)
-            tol_drift = float(_drift_tol_raw) if _drift_tol_raw is not None else (2.0 * tol_rel)
+            tol_drift = (float(_drift_tol_raw) / 100.0) if _drift_tol_raw is not None else (2.0 * tol_rel)
             # New revolution(s) completed!
             for k in range(self.completed_revs_count + 1, n_full_revs + 1):
                 t_a = self.times[0] + (k - 1) * Trev
@@ -1738,7 +1775,7 @@ class LiveMonitorEngine:
             stable_n = (stable_steps + 1) if stable_steps > 0 else 0
             tol_rel_k = (self.p.stable_tol or 5.0) / 100.0
             _drift_tol_k_raw = getattr(self.p, "drift_tol", None)
-            tol_drift_k = float(_drift_tol_k_raw) if _drift_tol_k_raw is not None else (2.0 * tol_rel_k)
+            tol_drift_k = (float(_drift_tol_k_raw) / 100.0) if _drift_tol_k_raw is not None else (2.0 * tol_rel_k)
             if len(self.rev_history) >= 3:
                 cp_l3 = abs(self.rev_history[-1]["cp"] - self.rev_history[-3]["cp"]) / max(abs(self.rev_history[-3]["cp"]), 1e-12)
                 if cp_l3 >= tol_drift_k:
@@ -1811,6 +1848,15 @@ class LiveMonitorEngine:
                 "splice_times": (self.continuity_summary.get("splice_times", []) if self.continuity_summary else []),
                 "recovered_time_ranges": (self.continuity_summary.get("recovered_time_ranges", []) if self.continuity_summary else []),
             }
+            yp_r = getattr(self, "yplus_reader", None)
+            if yp_r is not None and yp_r.is_valid and yp_r.n_rows > 0:
+                yp_t_arr = yp_r.times_np()
+                if yp_r.time_col is None and self.p.dt and self.p.dt > 0:
+                    yp_t_arr = yp_t_arr * float(self.p.dt)
+                yp_v_arr = yp_r.vals_np()
+                yp_deci = max(1, len(yp_v_arr) // 5000)
+                ts_dict["yplus_t"] = yp_t_arr[::yp_deci]
+                ts_dict["yplus"] = yp_v_arr[::yp_deci]
 
             if len(self.times) > 10:
                 bw = self.p.bin_deg or 1.0
@@ -2219,23 +2265,26 @@ class LiveMonitorWorker:
         """Save interim publication figures and interim Excel workbook marked 'run in progress'."""
         from vawt_post.engine.excel import write_excel
         from vawt_post.engine.analysis import analyze
+        from vawt_post.engine.plots import make_figures
 
         os.makedirs(out_dir, exist_ok=True)
         stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
         xlsx_path = os.path.join(out_dir, f"{prefix}_{stamp}.xlsx")
+        fig_dir = os.path.join(out_dir, f"{prefix}_{stamp}_figures")
 
         with self._lock:
-            p_copy = copy.deepcopy(self.p)
-            f_copy = copy.deepcopy(self.f)
+            p_copy = copy.deepcopy(self.engine.p)
+            f_copy = copy.deepcopy(self.engine.f)
         p_copy.preset_name = f"(INTERIM RUN IN PROGRESS) {p_copy.preset_name or ''}".strip()
         R = analyze(p_copy, f_copy)
-        write_excel(R, {}, xlsx_path)
+        figs = make_figures(R, fig_dir, log=lambda *_: None)
+        write_excel(R, figs, xlsx_path, log=lambda *_: None)
         return xlsx_path
 
     def finalize(self, out_dir: str) -> Dict[str, Any]:
         """Run full offline analysis pipeline on data accumulated so far."""
         from vawt_post.engine.analysis import run_pipeline
         with self._lock:
-            p_copy = copy.deepcopy(self.p)
-            f_copy = copy.deepcopy(self.f)
+            p_copy = copy.deepcopy(self.engine.p)
+            f_copy = copy.deepcopy(self.engine.f)
         return run_pipeline(p_copy, f_copy, out_dir)

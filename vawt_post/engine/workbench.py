@@ -1008,14 +1008,15 @@ def _extract_system_converged_torque(s: FluentSystemInfo) -> Dict[str, Any]:
         if len(t) == 0:
             return out
 
+        dir_sign = -1.0 if (s.omega is not None and float(s.omega) < 0) else 1.0
         if len(blade_files) >= 2 and all(f"blade{idx_b + 1}" in S for idx_b in range(len(blade_files))):
-            m_rot = np.sum([S[f"blade{idx_b + 1}"] for idx_b in range(len(blade_files))], axis=0)
+            m_rot = dir_sign * np.sum([S[f"blade{idx_b + 1}"] for idx_b in range(len(blade_files))], axis=0)
         elif "total" in S and "shaft" in S:
-            m_rot = S["total"] - S["shaft"]
+            m_rot = dir_sign * (S["total"] - S["shaft"])
         elif "total" in S:
-            m_rot = S["total"]
+            m_rot = dir_sign * S["total"]
         else:
-            m_rot = next(iter(S.values()))
+            m_rot = dir_sign * next(iter(S.values()))
 
         om = abs(float(s.omega)) if s.omega else None
         if om and om > 1e-9 and (t[-1] - t[0]) >= (2.0 * math.pi / om) * 0.98:
@@ -1146,7 +1147,7 @@ def evaluate_tsr_sweep(
             if mean_torque is not None:
                 denom = 0.5 * rho * (u ** 3) * (2.0 * r_val) * depth
                 if denom > 0:
-                    mean_cp = (float(om) * float(mean_torque)) / denom
+                    mean_cp = (abs(float(om)) * float(mean_torque)) / denom
 
         points.append({
             "system_id": s.system_id,
@@ -1342,7 +1343,7 @@ def evaluate_systems_comparison(
         if mean_mom is not None and s.omega and s.velocity and r_sys > 0:
             area = 2.0 * r_sys * depth
             p_ref = 0.5 * rho * (s.velocity ** 3) * area
-            p_aero = mean_mom * s.omega
+            p_aero = mean_mom * abs(float(s.omega))
             if p_ref > 0:
                 cp_val = p_aero / p_ref
 
